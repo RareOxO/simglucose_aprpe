@@ -2,8 +2,8 @@
 Entry point for PPO-based VariBAD training on simglucose.
 
 Usage:
-    conda run -n simglucose_py311 python train_varibad.py
-    conda run -n simglucose_py311 python train_varibad.py --num-frames 1000000 --num-processes 2
+    python train_varibad.py
+    python train_varibad.py --num-frames 1000000 --num-processes 2
 """
 import argparse
 import sys

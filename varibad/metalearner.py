@@ -8,6 +8,7 @@ Training loop:
 3. PPO update + VAE update (separate)
 4. Log and save periodically
 """
+import gc
 import os
 import time
 import csv
@@ -298,6 +299,14 @@ class MetaLearner:
                     for p in range(args.num_vae_updates_per_pretrain):
                         self.vae.compute_vae_loss(update=True, pretrain_index=p)
                 else:
+                    # normalize rewards by std only (NOT zero-mean) to stabilize value function.
+                    # Zero-mean would flip reward signs (less-bad steps become "positive"),
+                    # destroying the direction of learning. Std-only preserves sign and ordering.
+                    if args.norm_rew_for_policy:
+                        raw = self.policy_storage.rewards_raw
+                        rew_std = raw.std() + 1e-8
+                        self.policy_storage.rewards_normalised.copy_(raw / rew_std)
+
                     # bootstrap value
                     next_value = self.get_value(prev_state, latent_sample, latent_mean, latent_logvar)
                     self.policy_storage.compute_returns(
@@ -315,10 +324,16 @@ class MetaLearner:
                         elapsed = time.time() - start_time
                         fps = self.frames / elapsed
                         mean_rew = float(np.mean(ep_rewards)) if ep_rewards else 0.0
+                        vae_rew = self.vae.last_rew_loss
+                        vae_state = self.vae.last_state_loss
+                        vae_kl = self.vae.last_kl
+                        vae_elbo = self.vae.last_elbo
                         print(f"[{self.iter_idx:5d}/{self.num_updates}] "
                               f"frames={self.frames:,} fps={fps:.0f} "
                               f"v_loss={value_loss:.4f} a_loss={action_loss:.4f} "
-                              f"ent={entropy:.4f} mean_risk={mean_rew:.4f}")
+                              f"ent={entropy:.4f} mean_step_reward={mean_rew:.4f} "
+                              f"vae_rew={vae_rew:.4f} vae_state={vae_state:.4f} "
+                              f"vae_kl={vae_kl:.4f} vae_elbo={vae_elbo:.4f}")
                         self.logger.log_row({
                             'iter': self.iter_idx,
                             'frames': self.frames,
@@ -327,12 +342,19 @@ class MetaLearner:
                             'action_loss': action_loss,
                             'entropy': entropy,
                             'total_loss': total_loss,
-                            'mean_risk_term': mean_rew,
+                            'mean_step_reward': mean_rew,
+                            'vae_rew_loss': vae_rew,
+                            'vae_state_loss': vae_state,
+                            'vae_kl': vae_kl,
+                            'vae_elbo': vae_elbo,
+                            'eval_mean_bg': '',
+                            'eval_tir': '',
                         })
 
                     # checkpoint
                     if self.iter_idx % args.save_interval == 0:
                         self.save(self.iter_idx)
+                        gc.collect()  # mitigate scipy/pandas memory accumulation over long runs
 
                     # eval
                     if self.iter_idx % args.eval_interval == 0 and self.iter_idx > 0:
@@ -357,10 +379,13 @@ class MetaLearner:
         print(f"  [save] {path}")
 
     def evaluate(self, tag: str = 'eval'):
-        """Quick evaluation on train patients (deterministic policy)."""
+        """Quick evaluation on val patients (deterministic policy).
+        Reports mean reward, mean BG, and TIR (% steps with BG in [70, 180] mg/dL).
+        """
         args = self.args
         eval_rewards = []
         eval_bg_means = []
+        eval_tirs = []
 
         for patient in args.val_patients[:2]:
             from envs.simglucose_varibad_env import VariBADGlucoseEnv
@@ -400,11 +425,31 @@ class MetaLearner:
                 z, mu, lv = z2, mu2, lv2
                 h = h2
 
+            bgs_arr = np.array(bgs)
+            tir = float(np.mean((bgs_arr >= 70.0) & (bgs_arr <= 180.0)) * 100.0)  # %
             eval_rewards.append(total_rew)
-            eval_bg_means.append(np.mean(bgs))
+            eval_bg_means.append(float(np.mean(bgs_arr)))
+            eval_tirs.append(tir)
             env.close()
 
         mean_rew = np.mean(eval_rewards)
         mean_bg = np.mean(eval_bg_means)
-        print(f"  [eval/{tag}] mean_reward={mean_rew:.2f}  mean_BG={mean_bg:.1f} mg/dL")
-        return mean_rew, mean_bg
+        mean_tir = np.mean(eval_tirs)
+        print(f"  [eval/{tag}] mean_reward={mean_rew:.2f}  mean_BG={mean_bg:.1f} mg/dL  TIR={mean_tir:.1f}%")
+        self.logger.log_row({
+            'iter': f'eval_{tag}',
+            'frames': self.frames,
+            'fps': '',
+            'value_loss': '',
+            'action_loss': '',
+            'entropy': '',
+            'total_loss': '',
+            'mean_step_reward': mean_rew,
+            'vae_rew_loss': '',
+            'vae_state_loss': '',
+            'vae_kl': '',
+            'vae_elbo': '',
+            'eval_mean_bg': mean_bg,
+            'eval_tir': mean_tir,
+        })
+        return mean_rew, mean_bg, mean_tir

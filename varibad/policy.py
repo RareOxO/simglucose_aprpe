@@ -42,8 +42,11 @@ class DiagGaussian(nn.Module):
         nn.init.constant_(self.fc_mean.bias, 0)
 
     def forward(self, x):
-        mean = self.fc_mean(x)
-        std = self.log_std.exp().expand_as(mean)
+        # tanh squashes mean to (-1, 1), preventing unbounded growth that
+        # saturates clamp in act() → frozen deterministic policy
+        mean = torch.tanh(self.fc_mean(x))
+        # clamp logstd to prevent std collapse (→ NaN) or explosion
+        std = self.log_std.clamp(min=-4.0, max=2.0).exp().expand_as(mean)
         return Normal(mean, std)
 
 

@@ -18,20 +18,22 @@ def get_config():
     args.seed = 73
     args.deterministic_execution = False
 
-    # patient splits: train on adolescent+adult, test on child (unseen)
+    # patient splits
     args.train_patients = [
         'adolescent#001', 'adolescent#002', 'adolescent#003', 'adolescent#004',
-        'adolescent#005', 'adolescent#006', 'adolescent#007', 'adolescent#008',
-        'adolescent#009', 'adolescent#010',
+        'adolescent#005', 'adolescent#006', 'adolescent#007',
         'adult#001', 'adult#002', 'adult#003', 'adult#004', 'adult#005',
-        'adult#006', 'adult#007', 'adult#008', 'adult#009', 'adult#010',
+        'adult#006', 'adult#007',
+        'child#001', 'child#002', 'child#003', 'child#004', 'child#005',
+        'child#006', 'child#007',
     ]
     args.val_patients = [
-        'adolescent#001', 'adult#001',  # seen tasks, val split
+        'adolescent#008', 'adult#008', 'child#008',  # one unseen individual per cohort
     ]
     args.test_patients = [
-        'child#001', 'child#002', 'child#003', 'child#004', 'child#005',
-        'child#006', 'child#007', 'child#008', 'child#009', 'child#010',
+        'adolescent#009', 'adolescent#010',
+        'adult#009', 'adult#010',
+        'child#009', 'child#010',
     ]
 
     # ── timestep info ─────────────────────────────────────────────────────────
@@ -55,7 +57,8 @@ def get_config():
     # ── action ───────────────────────────────────────────────────────────────
     args.action_dim = 1
     # policy outputs a ∈ [-1,1]; u_t = clip(u_{t-1} + delta * a_t, 0, max_basal)
-    args.action_delta = 0.5   # U/h per unit action (basal correction step size)
+    args.action_delta = 0.1   # U/h per unit action (basal correction step size)
+                              # 0.1: ~25 steps to reach max basal from init (75 min), more stable
     args.max_basal = 3.0      # safety clamp; pump max is 30 U/h
     args.init_basal = 0.5     # initial basal rate U/h
 
@@ -66,7 +69,10 @@ def get_config():
     args.reward_low_coef = 2.0     # low-BG penalty multiplier (> high_coef)
     args.reward_high_coef = 0.5    # high-BG penalty multiplier
     args.reward_risk_coef = 1.0
-    args.reward_delta_g_coef = 0.1
+    args.reward_delta_g_coef = 0.01  # reduced from 0.1: at 0.1 delta_g penalty (-0.3/step)
+                                     # dominated risk term (-0.135/step at BG=84), causing
+                                     # stable hypoglycemia to be rationally preferred over
+                                     # normoglycemia with fluctuations
     args.reward_action_coef = 0.01
     args.reward_smooth_coef = 0.05
     # scale reward to reasonable range
@@ -88,15 +94,15 @@ def get_config():
 
     # decoder
     args.decode_reward = True
-    args.decode_state = False
+    args.decode_state = True   # state decoder: p(s_{t+1}|z,s_t,a_t), richer task signal than reward alone
     args.decode_task = False
     args.disable_decoder = False
     args.disable_kl_term = False
     args.disable_stochasticity_in_latent = False
     args.rew_loss_coeff = 1.0
-    args.state_loss_coeff = 0.0
+    args.state_loss_coeff = 1.0  # equal weight; state has 49 task-relevant dims vs 1 for reward
     args.task_loss_coeff = 0.0
-    args.kl_weight = 0.1
+    args.kl_weight = 0.01  # reduced from 0.1: KL collapsed to ~0.005 within 10 iters (posterior collapse)
     args.vae_subsample_elbos = 32
     args.vae_subsample_decodes = 32
     args.vae_avg_elbo_terms = True
@@ -111,7 +117,7 @@ def get_config():
     args.input_prev_state = True
     args.input_action = True
     args.reward_decoder_layers = [64, 32]
-    args.state_decoder_layers = [64, 32]
+    args.state_decoder_layers = [128, 64]  # larger: output is 52D vs 1D for reward decoder
     args.task_decoder_layers = [64, 32]
     args.encoder_max_grad_norm = 1.0
     args.decoder_max_grad_norm = 1.0
@@ -136,24 +142,27 @@ def get_config():
     args.policy_tau = 0.95           # GAE lambda
     args.policy_use_gae = True
     args.use_proper_time_limits = False
-    args.ppo_num_epochs = 5
+    args.ppo_num_epochs = 5   # 8 caused excessive policy drift per rollout: std collapsed→NaN at iter 560
     args.ppo_num_minibatch = 4
-    args.ppo_clip_param = 0.2
+    args.ppo_clip_param = 0.2   # standard PPO clip
     args.ppo_use_huberloss = False
-    args.ppo_use_clipped_value_loss = True
+    args.ppo_use_clipped_value_loss = False  # clipped VF with clip=0.2 can't track returns ~O(44); use plain MSE
     args.policy_value_loss_coef = 0.5
-    args.policy_entropy_coef = 0.01
+    args.policy_entropy_coef = 0.01  # 0.05 was too large: entropy term (0.075) dominated
+                                      # a_loss (0.003~0.016), causing entropy to INCREASE
+                                      # (policy becoming random). 0.01 matches run-2 which learned.
     args.policy_max_grad_norm = 0.5
-    args.lr_policy = 3e-4
+    args.lr_policy = 3e-4     # standard Adam lr for PPO
     args.policy_eps = 1e-5
     args.policy_optimiser = 'adam'
     args.policy_anneal_lr = False
     args.rlloss_through_encoder = False
-    args.norm_rew_for_policy = False
+    args.norm_rew_for_policy = False  # disabled: std-only amplifies returns killing a_loss;
+                                      # zero-mean causes instability; raw rewards work best here
     args.single_task_mode = False
     args.max_rollouts_per_task = 1  # episodes per task before switching
 
-    # ── policy network ───────────────────────────────────────────────────────
+    # policy network
     args.policy_layers = [256, 256]
     args.policy_activation_function = 'tanh'
     args.policy_initialisation = 'normc'
@@ -171,12 +180,12 @@ def get_config():
     args.norm_actions_pre_sampling = False
     args.norm_actions_post_sampling = False  # don't squash (we handle in env)
 
-    # ── unused dims (no belief/task oracle passed to policy) ─────────────────
+    # unused dims (no belief/task oracle passed to policy)
     args.belief_dim = 0
     args.task_dim = 0
     args.num_states = 0
 
-    # ── logging / saving ─────────────────────────────────────────────────────
+    # logging
     args.output_dir = 'outputs'
     args.exp_label = 'varibad_simglucose'
     args.log_interval = 10

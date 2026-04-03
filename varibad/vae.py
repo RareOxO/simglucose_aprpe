@@ -98,6 +98,12 @@ class VaribadVAE:
             params += list(self.state_decoder.parameters())
         self.optimiser_vae = torch.optim.Adam(params, lr=args.lr_vae)
 
+        # cached loss values for logging (updated each compute_vae_loss call)
+        self.last_rew_loss = 0.0
+        self.last_state_loss = 0.0
+        self.last_kl = 0.0
+        self.last_elbo = 0.0
+
     # ── loss components ─────────────────────────────────────────────────────
 
     def _compute_rew_loss(self, latent, prev_obs, next_obs, actions, rewards):
@@ -252,13 +258,15 @@ class VaribadVAE:
             if self.args.decoder_max_grad_norm and self.reward_decoder is not None:
                 nn.utils.clip_grad_norm_(self.reward_decoder.parameters(),
                                          self.args.decoder_max_grad_norm)
+            if self.args.decoder_max_grad_norm and self.state_decoder is not None:
+                nn.utils.clip_grad_norm_(self.state_decoder.parameters(),
+                                         self.args.decoder_max_grad_norm)
             self.optimiser_vae.step()
 
-        # logging
-        iter_idx = self.get_iter_idx()
-        if iter_idx % self.args.log_interval == 0 and self.logger is not None:
-            self.logger.log('vae/rew_loss', rew_loss.item(), iter_idx)
-            self.logger.log('vae/kl', kl.item(), iter_idx)
-            self.logger.log('vae/elbo', elbo.item(), iter_idx)
+        # cache latest values for external logging
+        self.last_rew_loss = rew_loss.item()
+        self.last_state_loss = state_loss.item()
+        self.last_kl = kl.item()
+        self.last_elbo = elbo.item()
 
         return elbo
